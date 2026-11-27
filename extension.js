@@ -30,7 +30,7 @@ export default class WaylandPasteExtension extends Extension {
     this._pasteDelayId = 0;
     this._injectDelayId = 0;
     this._saveDelayId = 0;
-    this._pendingTarget = undefined; // set on activate, consumed on menu close
+    this._activation = null;
     this._target = null;
 
     const dataDir = GLib.build_filenamev([
@@ -95,6 +95,7 @@ export default class WaylandPasteExtension extends Extension {
   }
 
   disable() {
+    this._activation = null;
     this._settings?.disconnectObject(this);
     global.disconnectObject(this);
 
@@ -131,17 +132,23 @@ export default class WaylandPasteExtension extends Extension {
 
     this._clipboard = null;
     this._settings = null;
-    this._pendingTarget = undefined;
     this._target = null;
   }
 
   _onMenuOpen() {
+    this._activation = null;
     // The modal grab does not change the Meta focus window, so this captures
     // the real paste target.
     this._target = global.display.focus_window ?? null;
   }
 
   _onActivate(entry) {
+    const activation = {
+      target: this._target,
+      instant: this._settings.get_boolean("instant-paste"),
+      imageReady: null,
+    };
+    this._activation = activation;
     // If the clipboard write fails, do not arm a paste: it would type stale
     // content and leave history and clipboard out of sync.
     try {
@@ -151,24 +158,17 @@ export default class WaylandPasteExtension extends Extension {
         this._store.addText(entry.text, this._settings.get_int("history-size"));
         this._scheduleSave();
       } else if (entry.type === "image") {
-        this._setImageClipboard(entry);
+        activation.imageReady = this._setImageClipboard(entry, activation);
       }
     } catch (err) {
-      logError(err, "[wayland-paste] failed to set clipboard for paste");
-      return;
+      this._activation = null;
+      logError(err, `[wayland-paste] failed to set clipboard for entry ${entry.id}`);
     }
-
-    this._pendingTarget = this._settings.get_boolean("instant-paste")
-      ? (this._target ?? null)
-      : undefined;
-    // Activating the item closes the menu; _onMenuClosed() schedules the paste.
   }
 
   _onMenuClosed() {
-    const pending = this._pendingTarget;
-    this._pendingTarget = undefined;
-
-    if (pending === undefined) {
+    const activation = this._activation;
+    if (!activation?.instant) {
       // Closed without pasting (Escape, click-away). open-state-changed fires
       // synchronously inside PopupMenu.close(), where PopupMenuManager restores
       // focus from its own handler of the same signal and would override a focus
@@ -189,7 +189,9 @@ export default class WaylandPasteExtension extends Extension {
       PASTE_DELAY_MS,
       () => {
         this._pasteDelayId = 0;
-        this._focusAndInject(pending);
+        this._focusAndInject(activation).catch((err) =>
+          logError(err, "[wayland-paste] failed to prepare paste"),
+        );
         return GLib.SOURCE_REMOVE;
       },
     );
@@ -209,8 +211,11 @@ export default class WaylandPasteExtension extends Extension {
     }
   }
 
-  _focusAndInject(target) {
-    this._focusTarget(target);
+  async _focusAndInject(activation) {
+    if (activation.imageReady && !(await activation.imageReady)) return;
+    if (this._activation !== activation) return;
+
+    this._focusTarget(activation.target);
 
     if (this._injectDelayId) GLib.source_remove(this._injectDelayId);
     this._injectDelayId = GLib.timeout_add(
@@ -218,7 +223,8 @@ export default class WaylandPasteExtension extends Extension {
       ACTIVATE_SETTLE_MS,
       () => {
         this._injectDelayId = 0;
-        this._injectPaste(target);
+        if (this._activation === activation)
+          this._injectPaste(activation.target);
         return GLib.SOURCE_REMOVE;
       },
     );
@@ -238,15 +244,13 @@ export default class WaylandPasteExtension extends Extension {
     this._paster.injectAccelerator(accel);
   }
 
-  async _setImageClipboard(entry) {
-    // Async read so the main loop is not blocked on disk I/O; the body is
-    // guarded so this fire-and-forget call never rejects.
+  async _setImageClipboard(entry, activation) {
     try {
       const [contents] = await Gio.File.new_for_path(
         entry.file,
       ).load_contents_async(null);
-      // The await yielded; disable() may have nulled these fields meanwhile.
-      if (!this._clipboard || !this._store) return;
+      // Ignore reads superseded by another menu interaction or disable().
+      if (this._activation !== activation) return false;
       this._clipboard.set_content(
         St.ClipboardType.CLIPBOARD,
         entry.mimetype,
@@ -264,8 +268,13 @@ export default class WaylandPasteExtension extends Extension {
         this._settings.get_int("history-size"),
       );
       this._scheduleSave();
+      return true;
     } catch (err) {
-      logError(err, "[wayland-paste] failed to set image clipboard for paste");
+      logError(
+        err,
+        `[wayland-paste] failed to set image clipboard for entry ${entry.id}`,
+      );
+      return false;
     }
   }
 
@@ -297,6 +306,7 @@ export default class WaylandPasteExtension extends Extension {
   }
 
   _onClear() {
+    this._activation = null;
     this._store.clear();
     if (this._settings.get_boolean("keep-clipboard-content"))
       this._store.saveAsync();
