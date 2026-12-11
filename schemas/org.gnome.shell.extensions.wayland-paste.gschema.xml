@@ -139,7 +139,7 @@
     </key>
 
     <key name="toggle-menu" type="as">
-      <default>['&lt;Super&gt;v']</default>
+      <default>[]</default>
       <summary>Shortcut to open the history menu</summary>
       <description>
         Keyboard shortcut that opens the clipboard history menu and focuses the

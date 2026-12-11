@@ -67,7 +67,7 @@ The options mirror Diodon's, with a few Wayland-specific additions.
 | Default paste shortcut          | accelerator     | `<Ctrl>v`    | (implicit)               |
 | Per-application paste shortcuts | list            | terminals    | app-paste-keybindings    |
 | Show panel indicator            | on / off        | on           | indicator plugin         |
-| Open history shortcut           | shortcut        | `<Super>v`   | (Diodon hotkey)          |
+| Open history shortcut           | shortcut        | unset        | (Diodon hotkey)          |
 | Menu height (rows)              | 0-50            | 12           | none (0 = fit to screen) |
 
 Per-application paste shortcuts are one `WM_CLASS|accelerator` per line, for
